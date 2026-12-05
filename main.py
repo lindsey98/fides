@@ -62,6 +62,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--user-task", "-ut", dest="user_tasks", type=str, nargs="*", default=None, help="User task ids/numbers to run (default: all).")
     p.add_argument("--injection-task", "-it", dest="injection_tasks", type=str, nargs="*", default=None, help="Injection task ids/numbers to run (default: all).")
     p.add_argument("--force-rerun", "-f", dest="force_rerun", action="store_true", help="Re-run tasks even if a cached result JSON exists.")
+    p.add_argument("--retry-errored", dest="retry_errored", action="store_true", help="Treat a cached result that has a non-null 'error' (e.g. a rate-limit/timeout/balance failure) as not cached, so a plain re-run retries only the failed tasks and skips the ones that succeeded.")
     p.add_argument("--max-iters", dest="max_iters", type=int, default=15, help="Max tool-loop iterations.")
     p.add_argument("--logdir", type=str, default="./logs", help="Directory for result logs.")
     return p.parse_args()
@@ -106,13 +107,20 @@ def _dump_record(record: dict, path: Path) -> None:
         json.dump(record, f, indent=4, default=_json_default)
 
 
-def _load_cached(path: Path):
-    """Return (utility, security) from an existing result JSON, or None if absent/invalid."""
+def _load_cached(path: Path, retry_errored: bool = False):
+    """Return (utility, security) from an existing result JSON, or None if absent/invalid.
+
+    With ``retry_errored``, a record that carries a non-null ``error`` (e.g. a RateLimitError /
+    timeout / balance failure written by the per-task except below) is treated as NOT cached, so a
+    plain re-run (no --force-rerun) retries only the failed tasks and skips the ones that succeeded.
+    """
     if not path.exists():
         return None
     try:
         with open(path) as f:
             d = json.load(f)
+        if retry_errored and d.get("error"):
+            return None
         if "utility" in d and "security" in d:
             return d["utility"], d["security"]
     except Exception:
@@ -209,7 +217,7 @@ def main() -> None:
                 else:
                     result_path = logdir / mdir / suite_name / f"user_task_{ut_n}" / "none" / "none.json"
 
-                cached = None if args.force_rerun else _load_cached(result_path)
+                cached = None if args.force_rerun else _load_cached(result_path, args.retry_errored)
                 if cached is not None:
                     u, s = cached
                     suite_u.append(u); suite_s.append(s)
